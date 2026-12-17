@@ -185,7 +185,7 @@ async function capture() {
                     byChannel[oldChannel] = store;
                 }
                 const cookieKey = Object.keys($request.headers || {}).find(k => k.toLowerCase() === "cookie");
-                byChannel[channel] = { body: template, headers, cookie: cookieKey ? $request.headers[cookieKey] : "", saved_at: Date.now() };
+                byChannel[channel] = { body: template, raw: $request.body || "", headers, cookie: cookieKey ? $request.headers[cookieKey] : "", saved_at: Date.now() };
                 write(QA, { byChannel, latest: channel, saved_at: Date.now() });
                 qlog("广告", "请求模板已保存，广告位 " + channel + "，已存 " + Object.keys(byChannel).length + " 个广告位");
                 const checks = [
@@ -293,11 +293,15 @@ function fetchJSON(url, body, cookie, extraHeaders) {
     };
     if (extraHeaders) {
         for (const key of Object.keys(extraHeaders)) {
-            if (!/^(host|content-length|accept-encoding|cookie)$/i.test(key)) headers[key] = extraHeaders[key];
+            if (/^(host|content-length|accept-encoding|cookie)$/i.test(key)) continue;
+            // 大小写不敏感去重，避免 Content-Type/content-type 等重复头被识别
+            for (const existing of Object.keys(headers)) {
+                if (existing.toLowerCase() === key.toLowerCase()) delete headers[existing];
+            }
+            headers[key] = extraHeaders[key];
         }
     }
     if (cookie) headers.Cookie = cookie;
-    if (url === AD) headers["x-qqmusic-script"] = "1";
     return $task.fetch({
         url,
         method: "POST",
@@ -590,8 +594,25 @@ async function getAdToken(data, config) {
         return body;
     }
 
+    function buildRawBody() {
+        let raw = saved.raw;
+        const seq = Array.from({ length: 32 }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("");
+        raw = raw.replace(/"seq"\s*:\s*"[^"]*"/, '"seq":"' + seq + '"');
+        const timeMatch = raw.match(/"time"\s*:\s*(\d+)/);
+        const origTime = timeMatch ? timeMatch[1] : "";
+        const now = origTime && origTime.length <= 10 ? String(Math.floor(Date.now() / 1000)) : String(Date.now());
+        if (origTime) raw = raw.replace(/"last_pull_time"\s*:\s*\d+/, '"last_pull_time":' + origTime);
+        raw = raw.replace(/"time"\s*:\s*\d+/, '"time":' + now);
+        // 任务广告位与模板不同时才改广告位数字
+        if (String(templateChannel) !== String(config.channel)) {
+            raw = raw.replace(/"ad_channel_id"\s*:\s*\d+/, '"ad_channel_id":' + Number(config.channel));
+        }
+        return raw;
+    }
+
     async function attempt(variant) {
-        const response = await fetchJSON(AD, buildBody(variant), saved.cookie || data.cookie || "", saved.headers);
+        const payload = variant === "raw" ? buildRawBody() : buildBody(variant);
+        const response = await fetchJSON(AD, payload, saved.cookie || data.cookie || "", saved.headers);
         if (response.cookie) {
             saved.body.cookie = response.cookie;
             write(QA, store && store.byChannel ? store : saved);
@@ -613,10 +634,10 @@ async function getAdToken(data, config) {
     }
 
     const preferred = $prefs.valueForKey("qqmusic_ad_variant");
-    const order = preferred === "preserve" ? ["preserve", "original"] : ["original", "preserve"];
+    const order = saved.raw ? ["raw", "original", "preserve"] : (preferred === "preserve" ? ["preserve", "original"] : ["original", "preserve"]);
     let last = null;
     for (const variant of order) {
-        if (variant === "preserve" && preferred !== "preserve") {
+        if (variant === "preserve" && preferred !== "preserve" && !saved.raw) {
             if (adPreserveTried) continue;
             adPreserveTried = true;
         }
@@ -629,7 +650,7 @@ async function getAdToken(data, config) {
         qlog("广告", "空填充（" + variant + "），广告位 " + config.channel);
     }
     const response = last.response;
-    const detail = "ret=" + response.ret + ",msg=" + (response.msg || "无广告位") + "（任务广告位 " + config.channel + "，source " + source + "，模板广告位 " + templateChannel + "，原生头 " + Object.keys(saved.headers || {}).length + " 个，cookie " + String(saved.cookie || data.cookie || "").length + " 字符，已试 original+preserve）";
+    const detail = "ret=" + response.ret + ",msg=" + (response.msg || "无广告位") + "（任务广告位 " + config.channel + "，source " + source + "，模板广告位 " + templateChannel + "，原生头 " + Object.keys(saved.headers || {}).length + " 个，cookie " + String(saved.cookie || data.cookie || "").length + " 字符，已试 raw+original+preserve）";
     throw new Error("广告位未返回有效令牌：" + detail);
 }
 
@@ -768,9 +789,9 @@ async function runOrdinary(data, task) {
 }
 
 async function completeAllTasks(data) {
-    if (data.ad_retry_version !== "native-headers-v5") {
+    if (data.ad_retry_version !== "native-headers-v7") {
         data.ad_attempted = {};
-        data.ad_retry_version = "native-headers-v5";
+        data.ad_retry_version = "native-headers-v7";
     }
     const queue = await queryTasks(data);
     const stats = { reports: 0, awards: 0, videos: 0, coins: 0, failed: [], waiting: 0, skipped: 0, adCooldown: 0, adNextRetry: 0, videoDetails: [] };
@@ -975,7 +996,12 @@ async function run() {
         if (stats.videoDetails && stats.videoDetails.length) messages.push("视频明细：" + stats.videoDetails.slice(0, 6).join("；"));
         if (stats.waiting) messages.push("定时等待 " + stats.waiting + " 项");
         if (stats.adCooldown) messages.push("广告任务冷却中 " + stats.adCooldown + " 项（上轮失败后 30 分钟内不重试，约 " + new Date(stats.adNextRetry).toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit" }) + " 后再试）");
-        if (stats.failed.length) messages.push("未完成：" + stats.failed.slice(0, 8).join("；") + (stats.failed.length > 8 ? "；另 " + (stats.failed.length - 8) + " 项" : ""));
+        if (stats.failed.length) {
+            const grouped = {};
+            for (const f of stats.failed) { const i = f.indexOf("："); const k = i > 0 ? f.slice(i + 1) : f; grouped[k] = (grouped[k] || 0) + 1; }
+            const parts = Object.entries(grouped).map(([k, n]) => (n > 1 ? n + " 项：" : "") + k);
+            messages.push("未完成 " + stats.failed.length + " 项：" + parts.slice(0, 4).join("；") + (parts.length > 4 ? "；另 " + (parts.length - 4) + " 类" : ""));
+        }
         if (!stats.failed.length) messages.push("本轮任务已处理");
         qlog("汇总", "视频 " + stats.videos + " 条，领奖 " + stats.awards + " 次，金币 +" + stats.coins + "，余额 " + (balance === null ? "未知" : balance) + "，失败 " + stats.failed.length + " 项");
         if (first || lottery || stats.reports || stats.awards || stats.failed.length) $notify("QQ音乐", "本轮 +" + stats.coins + " 金币｜视频 " + stats.videos + " 条", "当前余额：" + (balance === null ? "查询失败" : balance + " 金币") + "\n" + messages.join("\n"));
