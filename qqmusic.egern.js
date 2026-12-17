@@ -123,6 +123,19 @@ async function capture() {
         write(QK, data);
         qlog("凭证", changed ? "登录材料已更新" : "登录材料已校验");
         qlog("凭证", data.refresh_key ? "自动续期材料完整" : "缺少 refresh_key");
+        // 获取通知：凭证有变化立即通知；无变化时 10 分钟内只通知一次，避免打开签到页反复刷屏
+        const lastNotify = Number($prefs.valueForKey("qqmusic_capture_notify_at") || 0);
+        if (changed || Date.now() - lastNotify > 10 * 60000) {
+            $prefs.setValueForKey(String(Date.now()), "qqmusic_capture_notify_at");
+            $notify("QQ音乐", "凭证已获取", data.refresh_key ? "登录材料完整，可自动续期，定时任务会按时运行" : "已获取凭证，但缺少 refresh_key，失效后需重新打开签到页");
+        }
+    } else if ($request.url.indexOf("u6.y.qq.com") !== -1) {
+        // 捕获规则触发了但请求里没有凭证：同样 10 分钟内只提醒一次
+        const lastNotify = Number($prefs.valueForKey("qqmusic_capture_notify_at") || 0);
+        if (Date.now() - lastNotify > 10 * 60000) {
+            $prefs.setValueForKey(String(Date.now()), "qqmusic_capture_notify_at");
+            $notify("QQ音乐", "未获取到凭证", "捕获规则已触发，但请求里没有登录信息，请确认已登录并打开金币签到页");
+        }
     }
     if ($request.url.indexOf("tmead.y.qq.com/maproxy/getInfo") !== -1) {
         try {
