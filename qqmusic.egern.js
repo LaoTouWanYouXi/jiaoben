@@ -156,16 +156,26 @@ async function capture() {
                 for (const key of Object.keys($request.headers || {})) {
                     if (!/^(host|content-length|accept-encoding|cookie)$/i.test(key)) headers[key] = $request.headers[key];
                 }
-                write(QA, { body: template, headers, saved_at: Date.now() });
-                qlog("广告", "请求模板已保存");
+                // 按广告位分别保存模板，避免其他场景的广告请求覆盖视频任务模板
+                const channel = String(template.msg_ad_req_info.ad_channel_id || "unknown");
+                const store = read(QA, null);
+                const byChannel = store && store.byChannel ? store.byChannel : {};
+                if (store && store.body && !store.byChannel) {
+                    const oldChannel = String(store.body.msg_ad_req_info && store.body.msg_ad_req_info.ad_channel_id || "unknown");
+                    byChannel[oldChannel] = store;
+                }
+                byChannel[channel] = { body: template, headers, saved_at: Date.now() };
+                write(QA, { byChannel, latest: channel, saved_at: Date.now() });
+                qlog("广告", "请求模板已保存，广告位 " + channel + "，已存 " + Object.keys(byChannel).length + " 个广告位");
                 const checks = [
                     "模板广告位 " + (template.msg_ad_req_info.ad_channel_id !== undefined ? template.msg_ad_req_info.ad_channel_id : "缺 ad_channel_id"),
                     "设备信息 ✓",
                     "用户信息 " + (template.user_info ? "✓" : "缺（将用凭证补）"),
                     "Cookie " + (typeof template.cookie === "string" && template.cookie ? "✓" : "缺（将用凭证补）"),
-                    "原生请求头 " + Object.keys(headers).length + " 个"
+                    "原生请求头 " + Object.keys(headers).length + " 个（" + Object.keys(headers).join("/") + "）",
+                    "已存模板 " + Object.keys(byChannel).length + " 个广告位"
                 ];
-                adNotify("ok", "广告模板已获取", "参数齐全，视频广告任务可自动运行（" + checks.join("；") + "）");
+                adNotify("ok:" + channel, "广告模板已获取", "参数齐全，视频广告任务可自动运行（" + checks.join("；") + "）");
             } else {
                 qlog("广告", "模板不完整，缺少 " + missing.join("、"));
                 adNotify("bad:" + missing.join(","), "广告模板不完整", "已捕获广告请求，但缺少 " + missing.join("、") + "，请重新打开视频任务页或完整看一次广告");
@@ -278,9 +288,12 @@ function appPost(data, method, requests, options) {
 function syncSession(data) {
     if (data.cookie) data.cookie = data.cookie.replace(/(qm_keyst|qqmusic_key|p_lskey)=([^;]*)/g, "$1=" + data.authst);
     const template = read(QA, null);
-    if (template && template.body) {
-        if (typeof template.body.cookie === "string") template.body.cookie = template.body.cookie.replace(/(qm_keyst|qqmusic_key|p_lskey)=([^;]*)/g, "$1=" + data.authst);
-        write(QA, template);
+    if (template) {
+        const entries = template.byChannel ? Object.values(template.byChannel) : template.body ? [template] : [];
+        for (const entry of entries) {
+            if (entry && entry.body && typeof entry.body.cookie === "string") entry.body.cookie = entry.body.cookie.replace(/(qm_keyst|qqmusic_key|p_lskey)=([^;]*)/g, "$1=" + data.authst);
+        }
+        if (entries.length) write(QA, template);
     }
 }
 
@@ -477,7 +490,11 @@ function adConfig(task) {
 }
 
 async function getAdToken(data, config) {
-    const saved = read(QA, null);
+    const store = read(QA, null);
+    // 优先用与任务广告位相同的模板，没有再用最近抓到的
+    const saved = store && store.byChannel
+        ? store.byChannel[String(config.channel)] || store.byChannel[store.latest] || Object.values(store.byChannel)[0]
+        : store;
     if (!saved || !saved.body) throw new Error("缺少广告模板，请先打开一次视频任务页");
     const body = saved.body;
     const templateChannel = body.msg_ad_req_info && body.msg_ad_req_info.ad_channel_id;
@@ -493,7 +510,7 @@ async function getAdToken(data, config) {
     qlog("广告", "请求身份：" + (saved.headers ? "已捕获原生头" : "内置原生头") + "，广告位 " + config.channel);
     if (response.cookie) {
         saved.body.cookie = response.cookie;
-        write(QA, saved);
+        write(QA, store && store.byChannel ? store : saved);
     }
     const positions = response.rpt_msg_pos_ad_info || [];
     for (const position of positions) {
@@ -652,7 +669,7 @@ async function completeAllTasks(data) {
         data.ad_retry_version = "native-headers-v2";
     }
     const queue = await queryTasks(data);
-    const stats = { reports: 0, awards: 0, videos: 0, coins: 0, failed: [], waiting: 0, skipped: 0 };
+    const stats = { reports: 0, awards: 0, videos: 0, coins: 0, failed: [], waiting: 0, skipped: 0, adCooldown: 0, adNextRetry: 0 };
     const queued = {};
     for (const task of queue) queued[task._actID + ":" + task.ID] = true;
     let steps = 0;
@@ -688,7 +705,12 @@ async function completeAllTasks(data) {
         data.attempted = data.attempted || {};
         data.ad_attempted = data.ad_attempted || {};
         if (!config && data.attempted[attemptKey]) continue;
-        if (config && Date.now() - Number(data.ad_attempted[attemptKey] || 0) < 30 * 60000) continue;
+        if (config && Date.now() - Number(data.ad_attempted[attemptKey] || 0) < 30 * 60000) {
+            stats.adCooldown++;
+            const retryAt = Number(data.ad_attempted[attemptKey]) + 30 * 60000;
+            if (!stats.adNextRetry || retryAt < stats.adNextRetry) stats.adNextRetry = retryAt;
+            continue;
+        }
         const before = [task.State, task.Progress, task.TaskFinishTime].join(":");
         try {
             const outcome = config ? await runVideo(data, task) : await runOrdinary(data, task);
@@ -847,6 +869,7 @@ async function run() {
         write(QK, data);
         messages.push("任务：视频 " + stats.videos + " 条，领奖 " + stats.awards + " 次，+" + stats.coins + " 金币");
         if (stats.waiting) messages.push("定时等待 " + stats.waiting + " 项");
+        if (stats.adCooldown) messages.push("广告任务冷却中 " + stats.adCooldown + " 项（上轮失败后 30 分钟内不重试，约 " + new Date(stats.adNextRetry).toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit" }) + " 后再试）");
         if (stats.failed.length) messages.push("未完成：" + stats.failed.slice(0, 8).join("；") + (stats.failed.length > 8 ? "；另 " + (stats.failed.length - 8) + " 项" : ""));
         if (!stats.failed.length) messages.push("本轮任务已处理");
         qlog("汇总", "视频 " + stats.videos + " 条，领奖 " + stats.awards + " 次，金币 +" + stats.coins + "，余额 " + (balance === null ? "未知" : balance) + "，失败 " + stats.failed.length + " 项");
