@@ -562,7 +562,7 @@ async function getAdToken(data, config) {
         const [item] = tokenQueue.splice(tokenIndex, 1);
         write(QT, tokenQueue);
         qlog("广告", "使用原生令牌，广告位 " + config.channel + "，库存剩 " + tokenQueue.length + " 个");
-        return { token: item.token, gold: item.gold || 0 };
+        return { token: item.token, gold: item.gold || 0, source: "原生令牌" };
     }
     const store = read(QA, null);
     // 优先用与任务广告位相同的模板，没有再用最近抓到的
@@ -610,7 +610,7 @@ async function getAdToken(data, config) {
                     try { custom = JSON.parse(custom); } catch (e) { custom = {}; }
                 }
                 const gold = custom.vip_earning_gold || ad.ui && ad.ui.vip_earning_gold || 0;
-                return { token, gold };
+                return { token, gold, source: "重放" + variant };
             }
         }
         return { empty: true, response, positions };
@@ -628,7 +628,7 @@ async function getAdToken(data, config) {
         if (!last.empty) {
             if (preferred !== variant) $prefs.setValueForKey(variant, "qqmusic_ad_variant");
             qlog("广告", "取牌成功（" + variant + "），广告位 " + config.channel + (last.gold ? "，奖励 " + last.gold : ""));
-            return { token: last.token, gold: last.gold };
+            return { token: last.token, gold: last.gold, source: "重放" + last.variant };
         }
         qlog("广告", "空填充（" + variant + "），广告位 " + config.channel);
     }
@@ -685,7 +685,9 @@ async function runVideo(data, task) {
         if (ad.gold) extra.RewardGold = String(ad.gold);
     }
     const outcome = await reportTask(data, task, extra);
-    qlog("广告", (task.Name || task.ID) + " 上报成功" + (outcome.result.bAwardPrize ? "，自动发奖 " + Number(outcome.result.awardValue || 0) : ""));
+    const r = outcome.result || {};
+    qlog("广告", (task.Name || task.ID) + " 上报成功（" + (ad.source || "?") + "，广告位 " + config.channel + "），发奖=" + !!r.bAwardPrize + "，金币=" + Number(r.awardValue || 0) + "，code=" + (r.code ?? "?") + "，ret=" + (r.ret ?? "?"));
+    outcome.videoDetail = (task.Name || task.ID) + "（" + (ad.source || "?") + "/" + config.channel + "）发奖=" + !!r.bAwardPrize + " 金币=" + Number(r.awardValue || 0);
     return outcome;
 }
 
@@ -770,12 +772,12 @@ async function runOrdinary(data, task) {
 }
 
 async function completeAllTasks(data) {
-    if (data.ad_retry_version !== "native-headers-v3") {
+    if (data.ad_retry_version !== "native-headers-v4") {
         data.ad_attempted = {};
-        data.ad_retry_version = "native-headers-v3";
+        data.ad_retry_version = "native-headers-v4";
     }
     const queue = await queryTasks(data);
-    const stats = { reports: 0, awards: 0, videos: 0, coins: 0, failed: [], waiting: 0, skipped: 0, adCooldown: 0, adNextRetry: 0 };
+    const stats = { reports: 0, awards: 0, videos: 0, coins: 0, failed: [], waiting: 0, skipped: 0, adCooldown: 0, adNextRetry: 0, videoDetails: [] };
     const queued = {};
     for (const task of queue) queued[task._actID + ":" + task.ID] = true;
     let steps = 0;
@@ -827,7 +829,7 @@ async function completeAllTasks(data) {
             }
             stats.reports++;
             delete data.ad_attempted[attemptKey];
-            if (config) stats.videos++;
+            if (config) { stats.videos++; if (outcome.videoDetail) stats.videoDetails.push(outcome.videoDetail); }
             stats.coins += Number(outcome.result && outcome.result.awardValue || 0);
             for (const next of outcome.chained || []) {
                 next._actID = task._actID;
@@ -974,6 +976,7 @@ async function run() {
         const balance = await coinBalance(data);
         write(QK, data);
         messages.push("任务：视频 " + stats.videos + " 条，领奖 " + stats.awards + " 次，+" + stats.coins + " 金币");
+        if (stats.videoDetails && stats.videoDetails.length) messages.push("视频明细：" + stats.videoDetails.slice(0, 6).join("；"));
         if (stats.waiting) messages.push("定时等待 " + stats.waiting + " 项");
         if (stats.adCooldown) messages.push("广告任务冷却中 " + stats.adCooldown + " 项（上轮失败后 30 分钟内不重试，约 " + new Date(stats.adNextRetry).toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit" }) + " 后再试）");
         if (stats.failed.length) messages.push("未完成：" + stats.failed.slice(0, 8).join("；") + (stats.failed.length > 8 ? "；另 " + (stats.failed.length - 8) + " 项" : ""));
