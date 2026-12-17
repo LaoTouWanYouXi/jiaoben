@@ -138,17 +138,42 @@ async function capture() {
         }
     }
     if ($request.url.indexOf("tmead.y.qq.com/maproxy/getInfo") !== -1) {
+        // 广告模板获取通知：核对定时任务取广告令牌时必需的参数是否齐全
+        const adNotify = (state, title, body) => {
+            const last = read("qqmusic_ad_notify", {});
+            if (last.state !== state || Date.now() - (last.at || 0) > 10 * 60000) {
+                write("qqmusic_ad_notify", { state, at: Date.now() });
+                $notify("QQ音乐", title, body);
+            }
+        };
         try {
             const template = JSON.parse($request.body || "{}");
-            if (template.msg_ad_req_info && template.msg_phone_info) {
+            const missing = [];
+            if (!template.msg_ad_req_info) missing.push("msg_ad_req_info");
+            if (!template.msg_phone_info) missing.push("msg_phone_info");
+            if (!missing.length) {
                 const headers = {};
                 for (const key of Object.keys($request.headers || {})) {
                     if (!/^(host|content-length|accept-encoding|cookie)$/i.test(key)) headers[key] = $request.headers[key];
                 }
                 write(QA, { body: template, headers, saved_at: Date.now() });
                 qlog("广告", "请求模板已保存");
+                const checks = [
+                    "广告请求参数 " + (template.msg_ad_req_info.ad_channel_id !== undefined ? "✓" : "缺 ad_channel_id"),
+                    "设备信息 ✓",
+                    "用户信息 " + (template.user_info ? "✓" : "缺（将用凭证补）"),
+                    "Cookie " + (typeof template.cookie === "string" && template.cookie ? "✓" : "缺（将用凭证补）"),
+                    "原生请求头 " + Object.keys(headers).length + " 个"
+                ];
+                adNotify("ok", "广告模板已获取", "参数齐全，视频广告任务可自动运行（" + checks.join("；") + "）");
+            } else {
+                qlog("广告", "模板不完整，缺少 " + missing.join("、"));
+                adNotify("bad:" + missing.join(","), "广告模板不完整", "已捕获广告请求，但缺少 " + missing.join("、") + "，请重新打开视频任务页或完整看一次广告");
             }
-        } catch (e) {}
+        } catch (e) {
+            qlog("广告", "模板解析失败");
+            adNotify("bad:parse", "广告模板不完整", "已捕获广告请求，但内容无法解析，请重新打开视频任务页或完整看一次广告");
+        }
     }
     const video = parts.find(x => x.module === "music.activeCenter.ActTaskNewSvr" && x.method === "TaskActDataReport" && x.param && x.param.actDataExt && (x.param.actDataExt.AdToken || x.param.actDataExt.EcpmToken));
     if (video) {
@@ -164,6 +189,8 @@ async function capture() {
             queue.push(item);
             write(QV, queue.slice(-30));
             console.log("[QQMusic] 已缓存一个视频完成回调");
+            const ext = video.param.actDataExt;
+            $notify("QQ音乐", "视频广告回调已捕获", "本次观看参数满足要求（" + (ext.AdToken ? "AdToken ✓" : "EcpmToken ✓") + "），已缓存 " + Math.min(queue.length, 30) + " 条，定时任务会用它领奖");
         }
     }
 }
