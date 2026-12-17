@@ -17,12 +17,24 @@ export default async function (ctx) {
     fetch: async (options) => {
       const method = String(options.method || "GET").toLowerCase();
       const fn = ctx.http[method] || ctx.http.get;
-      const resp = await fn.call(ctx.http, options.url, {
+      // 与 QX $task.fetch 对齐：Cookie 头原样发送（credentials 不能 omit，
+      // 否则手动设置的 Cookie 可能被丢弃）；QQ 域名直连，避免经代理出口。
+      const base = {
         headers: options.headers || {},
         body: options.body,
-        credentials: "omit",
+        credentials: "include",
         redirect: options.opts && options.opts.redirection === false ? "manual" : "follow",
-      });
+      };
+      let resp;
+      if (/\.y\.qq\.com\//.test(options.url)) {
+        try {
+          resp = await fn.call(ctx.http, options.url, { ...base, policy: "DIRECT" });
+        } catch (e) {
+          resp = await fn.call(ctx.http, options.url, base);
+        }
+      } else {
+        resp = await fn.call(ctx.http, options.url, base);
+      }
       return { statusCode: resp.status, headers: resp.headers, body: await resp.text() };
     },
   };
@@ -35,10 +47,15 @@ export default async function (ctx) {
       if (raw && typeof raw.forEach === "function") raw.forEach((v, k) => { headers[k] = v; });
       else if (raw && typeof raw.entries === "function") for (const [k, v] of raw.entries()) headers[k] = v;
     } catch (e) {}
-    if (!Object.keys(headers).length && raw && typeof raw.get === "function") {
-      for (const name of ["cookie", "user-agent", "content-type", "referer", "origin", "accept", "accept-language"]) {
-        const v = raw.get(name);
-        if (v) headers[name] = v;
+    // forEach 可能只枚举到部分请求头，再用 get() 按常见头名补齐，
+    // 尽量还原 QX $request.headers 的完整原生头（广告模板重放依赖它）。
+    if (raw && typeof raw.get === "function") {
+      for (const name of ["host", "connection", "accept", "accept-encoding", "accept-language", "content-type", "content-length", "user-agent", "referer", "origin", "cookie", "priority", "sec-fetch-mode", "sec-fetch-dest", "sec-fetch-site", "x-requested-with"]) {
+        if (headers[name] !== undefined) continue;
+        try {
+          const v = raw.get(name);
+          if (v) headers[name] = v;
+        } catch (e) {}
       }
     }
     let reqBody = "";
@@ -50,6 +67,8 @@ const QK = "qqmusic_qx_data";
 const QLOG = "qqmusic_qx_logs";
 const QV = "qqmusic_qx_video_queue";
 const QA = "qqmusic_qx_ad_template";
+const QT = "qqmusic_qx_ad_tokens";
+let adPreserveTried = false;
 const AD = "https://tmead.y.qq.com/maproxy/getInfo";
 const MINI = "https://u.y.qq.com/cgi-bin/musicu.fcg";
 const APP = "https://u6.y.qq.com/cgi-bin/musics.fcg";
@@ -202,6 +221,52 @@ async function capture() {
             const ext = video.param.actDataExt;
             $notify("QQ音乐", "视频广告回调已捕获", "本次观看参数满足要求（" + (ext.AdToken ? "AdToken ✓" : "EcpmToken ✓") + "），已缓存 " + Math.min(queue.length, 30) + " 条，定时任务会用它领奖");
         }
+    }
+}
+
+// 捕获 App 原生 getInfo 响应里的广告令牌，定时任务优先用真令牌上报，
+// 不再依赖重放模板请求（重放一直被广告服务器空填充）。
+async function captureAdResponse() {
+    let response;
+    try {
+        response = JSON.parse(await ctx.response.text());
+    } catch (e) {
+        return;
+    }
+    const channel = String(response.ad_channel_id || "");
+    const positions = response.rpt_msg_pos_ad_info || [];
+    const found = [];
+    for (const position of positions) {
+        for (const ad of position.rpt_msg_ad_info || []) {
+            const token = ad.base && ad.base.verify_str;
+            if (!token) continue;
+            let custom = ad.custom_param || {};
+            if (typeof custom === "string") {
+                try { custom = JSON.parse(custom); } catch (e) { custom = {}; }
+            }
+            found.push({
+                channel: channel || String(position.pos_id || ""),
+                token,
+                gold: custom.vip_earning_gold || ad.ui && ad.ui.vip_earning_gold || 0,
+                captured_at: Date.now()
+            });
+        }
+    }
+    if (!found.length) {
+        qlog("广告", "原生响应无令牌，广告位 " + (channel || "未知") + "，ret=" + response.ret);
+        return;
+    }
+    const queue = read(QT, []).filter(x => x && Date.now() - x.captured_at < 2 * 3600000);
+    let added = 0;
+    for (const item of found) {
+        if (!queue.some(x => x.token === item.token)) { queue.push(item); added++; }
+    }
+    write(QT, queue.slice(-100));
+    qlog("广告", "原生令牌已捕获 " + added + " 个（广告位 " + channel + "），库存 " + Math.min(queue.length, 100) + " 个");
+    const last = read("qqmusic_token_notify", {});
+    if (added && Date.now() - (last.at || 0) > 10 * 60000) {
+        write("qqmusic_token_notify", { at: Date.now() });
+        $notify("QQ音乐", "广告令牌已捕获", "原生响应里拿到 " + added + " 个令牌（广告位 " + channel + "），库存共 " + Math.min(queue.length, 100) + " 个，定时任务会优先用真令牌上报视频任务");
     }
 }
 
@@ -490,44 +555,85 @@ function adConfig(task) {
 }
 
 async function getAdToken(data, config) {
+    // 优先用捕获到的原生令牌（同广告位、2 小时内），用掉即删
+    const tokenQueue = read(QT, []).filter(x => x && Date.now() - x.captured_at < 2 * 3600000);
+    const tokenIndex = tokenQueue.findIndex(x => String(x.channel) === String(config.channel));
+    if (tokenIndex !== -1) {
+        const [item] = tokenQueue.splice(tokenIndex, 1);
+        write(QT, tokenQueue);
+        qlog("广告", "使用原生令牌，广告位 " + config.channel + "，库存剩 " + tokenQueue.length + " 个");
+        return { token: item.token, gold: item.gold || 0 };
+    }
     const store = read(QA, null);
     // 优先用与任务广告位相同的模板，没有再用最近抓到的
     const saved = store && store.byChannel
         ? store.byChannel[String(config.channel)] || store.byChannel[store.latest] || Object.values(store.byChannel)[0]
         : store;
     if (!saved || !saved.body) throw new Error("缺少广告模板，请先打开一次视频任务页");
-    const body = saved.body;
-    const templateChannel = body.msg_ad_req_info && body.msg_ad_req_info.ad_channel_id;
-    body.last_pull_time = body.time || Date.now();
-    body.time = Date.now();
-    body.seq = Array.from({ length: 32 }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("");
-    if (body.user_info) body.user_info.id = String(data.uin);
-    body.msg_ad_req_info.ad_channel_id = Number(config.channel);
+    const templateChannel = saved.body.msg_ad_req_info && saved.body.msg_ad_req_info.ad_channel_id;
     const defaultSources = { "302004": 10010, "302017": 4001101, "302035": 10010, "302055": 3001101 };
     const source = config.source || defaultSources[config.channel] || null;
-    body.msg_ad_req_info.custom_param = JSON.stringify({ ad_purchase_info: "", source_id: source });
-    const response = await fetchJSON(AD, body, data.cookie || "", saved.headers);
-    qlog("广告", "请求身份：" + (saved.headers ? "已捕获原生头" : "内置原生头") + "，广告位 " + config.channel);
-    if (response.cookie) {
-        saved.body.cookie = response.cookie;
-        write(QA, store && store.byChannel ? store : saved);
-    }
-    const positions = response.rpt_msg_pos_ad_info || [];
-    for (const position of positions) {
-        for (const ad of position.rpt_msg_ad_info || []) {
-            const token = ad.base && ad.base.verify_str;
-            if (!token) continue;
-            let custom = ad.custom_param || {};
-            if (typeof custom === "string") {
-                try { custom = JSON.parse(custom); } catch (e) { custom = {}; }
-            }
-            const gold = custom.vip_earning_gold || ad.ui && ad.ui.vip_earning_gold || 0;
-            qlog("广告", "取牌成功，广告位 " + config.channel + (gold ? "，奖励 " + gold : ""));
-            return { token, gold };
+
+    // 两种请求构造：original 为上游原版改法；preserve 尽量保留模板原样
+    // （不覆盖 custom_param / user_info.id，time 按模板原量级更新），
+    // 原版换不到令牌时每轮只试一次 preserve，成功后记住并优先使用。
+    function buildBody(variant) {
+        const body = JSON.parse(JSON.stringify(saved.body));
+        body.seq = Array.from({ length: 32 }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("");
+        body.msg_ad_req_info.ad_channel_id = Number(config.channel);
+        if (variant === "preserve") {
+            const origTime = Number(body.time || 0);
+            body.last_pull_time = body.time;
+            body.time = origTime && origTime < 1e12 ? Math.floor(Date.now() / 1000) : Date.now();
+        } else {
+            body.last_pull_time = body.time || Date.now();
+            body.time = Date.now();
+            if (body.user_info) body.user_info.id = String(data.uin);
+            body.msg_ad_req_info.custom_param = JSON.stringify({ ad_purchase_info: "", source_id: source });
         }
+        return body;
     }
-    const detail = (positions.map(p => "pos=" + (p.pos_id || "?") + ",ret=" + (p.ret === undefined ? "?" : p.ret) + ",ads=" + (p.rpt_msg_ad_info || []).length + (p.msg ? ",msg=" + p.msg : "")).join("|") || "ret=" + response.ret + ",msg=" + (response.msg || "无广告位")) + "（任务广告位 " + config.channel + "，source " + source + "，模板广告位 " + templateChannel + "，响应字段 " + Object.keys(response).join("/") + "）";
-    qlog("广告", "空填充：" + detail);
+
+    async function attempt(variant) {
+        const response = await fetchJSON(AD, buildBody(variant), data.cookie || "", saved.headers);
+        if (response.cookie) {
+            saved.body.cookie = response.cookie;
+            write(QA, store && store.byChannel ? store : saved);
+        }
+        const positions = response.rpt_msg_pos_ad_info || [];
+        for (const position of positions) {
+            for (const ad of position.rpt_msg_ad_info || []) {
+                const token = ad.base && ad.base.verify_str;
+                if (!token) continue;
+                let custom = ad.custom_param || {};
+                if (typeof custom === "string") {
+                    try { custom = JSON.parse(custom); } catch (e) { custom = {}; }
+                }
+                const gold = custom.vip_earning_gold || ad.ui && ad.ui.vip_earning_gold || 0;
+                return { token, gold };
+            }
+        }
+        return { empty: true, response, positions };
+    }
+
+    const preferred = $prefs.valueForKey("qqmusic_ad_variant");
+    const order = preferred === "preserve" ? ["preserve", "original"] : ["original", "preserve"];
+    let last = null;
+    for (const variant of order) {
+        if (variant === "preserve" && preferred !== "preserve") {
+            if (adPreserveTried) continue;
+            adPreserveTried = true;
+        }
+        last = await attempt(variant);
+        if (!last.empty) {
+            if (preferred !== variant) $prefs.setValueForKey(variant, "qqmusic_ad_variant");
+            qlog("广告", "取牌成功（" + variant + "），广告位 " + config.channel + (last.gold ? "，奖励 " + last.gold : ""));
+            return { token: last.token, gold: last.gold };
+        }
+        qlog("广告", "空填充（" + variant + "），广告位 " + config.channel);
+    }
+    const response = last.response;
+    const detail = "ret=" + response.ret + ",msg=" + (response.msg || "无广告位") + "（任务广告位 " + config.channel + "，source " + source + "，模板广告位 " + templateChannel + "，已试 original+preserve）";
     throw new Error("广告位未返回有效令牌：" + detail);
 }
 
@@ -664,9 +770,9 @@ async function runOrdinary(data, task) {
 }
 
 async function completeAllTasks(data) {
-    if (data.ad_retry_version !== "native-headers-v2") {
+    if (data.ad_retry_version !== "native-headers-v3") {
         data.ad_attempted = {};
-        data.ad_retry_version = "native-headers-v2";
+        data.ad_retry_version = "native-headers-v3";
     }
     const queue = await queryTasks(data);
     const stats = { reports: 0, awards: 0, videos: 0, coins: 0, failed: [], waiting: 0, skipped: 0, adCooldown: 0, adNextRetry: 0 };
@@ -962,6 +1068,15 @@ function zzcSign(payload) {
 }
 
   if ($request) {
+    if (ctx.response) {
+      // 响应脚本：只读捕获原生广告令牌，不修改响应
+      try {
+        await captureAdResponse();
+      } catch (e) {
+        console.log("[QQMusic] ad response capture error: " + e);
+      }
+      return undefined;
+    }
     try {
       await capture();
     } catch (e) {

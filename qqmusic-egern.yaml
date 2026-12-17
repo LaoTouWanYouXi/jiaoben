@@ -23,6 +23,16 @@ scriptings:
       timeout: 30
       update_interval: 3600
 
+  # 广告原生响应令牌捕获（抓 App 真请求返回的 verify_str，定时任务优先用真令牌）
+  - http_response:
+      name: QQ音乐广告令牌捕获
+      match: '^https://tmead\.y\.qq\.com/maproxy/getInfo'
+      script_url: https://raw.githubusercontent.com/LaoTouWanYouXi/jiaoben/refs/heads/main/qqmusic.egern.js
+      body_required: true
+      max_size: 2097152
+      timeout: 30
+      update_interval: 3600
+
   # 定时任务（对应 QX 的 task_local，每 5 分钟；脚本内有 25 分钟锁防重入）
   - schedule:
       name: QQ音乐全部任务
@@ -35,3 +45,12 @@ mitm:
   hostnames:
     - u6.y.qq.com
     - tmead.y.qq.com
+
+# 广告与任务接口走直连，避免脚本请求经代理节点出口导致广告无填充
+rules:
+  - domain:
+      match: tmead.y.qq.com
+      policy: DIRECT
+  - domain:
+      match: u6.y.qq.com
+      policy: DIRECT

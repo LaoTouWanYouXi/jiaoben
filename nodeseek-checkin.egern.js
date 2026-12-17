@@ -40,10 +40,15 @@ export default async function (ctx) {
       if (raw && typeof raw.forEach === "function") raw.forEach((v, k) => { headers[k] = v; });
       else if (raw && typeof raw.entries === "function") for (const [k, v] of raw.entries()) headers[k] = v;
     } catch (e) {}
-    if (!Object.keys(headers).length && raw && typeof raw.get === "function") {
+    // forEach 可能只枚举到部分请求头（QQ 音乐实测只拿到 4 个），
+    // 再用 get() 按必需头名补齐，避免 Cookie/refract-* 抓不到
+    if (raw && typeof raw.get === "function") {
       for (const name of NEED_KEYS) {
-        const v = raw.get(name);
-        if (v) headers[name] = v;
+        if (headers[name] || headers[name.toLowerCase()]) continue;
+        try {
+          const v = raw.get(name);
+          if (v) headers[name] = v;
+        } catch (e) {}
       }
     }
 
@@ -104,7 +109,8 @@ export default async function (ctx) {
     resp = await ctx.http.post("https://www.nodeseek.com/api/attendance?random=true", {
       headers,
       body: "",
-      credentials: "omit",
+      // 与 QX $task.fetch 对齐：Cookie 头原样发送，omit 可能丢弃手动 Cookie
+      credentials: "include",
     });
   } catch (reason) {
     const err = reason && reason.error ? String(reason.error) : String((reason && reason.message) || reason || "");
