@@ -159,7 +159,7 @@ async function capture() {
                 write(QA, { body: template, headers, saved_at: Date.now() });
                 qlog("广告", "请求模板已保存");
                 const checks = [
-                    "广告请求参数 " + (template.msg_ad_req_info.ad_channel_id !== undefined ? "✓" : "缺 ad_channel_id"),
+                    "模板广告位 " + (template.msg_ad_req_info.ad_channel_id !== undefined ? template.msg_ad_req_info.ad_channel_id : "缺 ad_channel_id"),
                     "设备信息 ✓",
                     "用户信息 " + (template.user_info ? "✓" : "缺（将用凭证补）"),
                     "Cookie " + (typeof template.cookie === "string" && template.cookie ? "✓" : "缺（将用凭证补）"),
@@ -480,6 +480,7 @@ async function getAdToken(data, config) {
     const saved = read(QA, null);
     if (!saved || !saved.body) throw new Error("缺少广告模板，请先打开一次视频任务页");
     const body = saved.body;
+    const templateChannel = body.msg_ad_req_info && body.msg_ad_req_info.ad_channel_id;
     body.last_pull_time = body.time || Date.now();
     body.time = Date.now();
     body.seq = Array.from({ length: 32 }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("");
@@ -508,7 +509,7 @@ async function getAdToken(data, config) {
             return { token, gold };
         }
     }
-    const detail = positions.map(p => "pos=" + (p.pos_id || "?") + ",ret=" + (p.ret === undefined ? "?" : p.ret) + ",ads=" + (p.rpt_msg_ad_info || []).length + (p.msg ? ",msg=" + p.msg : "")).join("|") || "ret=" + response.ret + ",msg=" + (response.msg || "无广告位");
+    const detail = (positions.map(p => "pos=" + (p.pos_id || "?") + ",ret=" + (p.ret === undefined ? "?" : p.ret) + ",ads=" + (p.rpt_msg_ad_info || []).length + (p.msg ? ",msg=" + p.msg : "")).join("|") || "ret=" + response.ret + ",msg=" + (response.msg || "无广告位")) + "（任务广告位 " + config.channel + "，source " + source + "，模板广告位 " + templateChannel + "，响应字段 " + Object.keys(response).join("/") + "）";
     qlog("广告", "空填充：" + detail);
     throw new Error("广告位未返回有效令牌：" + detail);
 }
