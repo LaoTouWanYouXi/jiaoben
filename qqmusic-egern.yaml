@@ -1,7 +1,7 @@
 name: QQ音乐全部任务
 description: QQ音乐签到与全部金币任务（Egern 版，由 QX 版 qqmusic.js 转换；脚本托管在 GitHub，远程导入）
 author: LaoTouWanYouXi
-homepage: https://github.com/LaoTouWanYouXi/FW
+homepage: https://github.com/LaoTouWanYouXi/jiaoben
 icon: music.note
 
 scriptings:
@@ -9,7 +9,7 @@ scriptings:
   - http_request:
       name: QQ音乐凭证捕获
       match: '^https://u6\.y\.qq\.com/cgi-bin/musics\.fcg\?.*_webcgikey=(?:GetSignInSummary|TaskActDataReport)'
-      script_url: https://raw.githubusercontent.com/LaoTouWanYouXi/FW/refs/heads/main/widgets/qqmusic.egern.js
+      script_url: https://raw.githubusercontent.com/LaoTouWanYouXi/jiaoben/refs/heads/main/qqmusic.egern.js
       body_required: true
       timeout: 30
       update_interval: 3600
@@ -18,7 +18,7 @@ scriptings:
   - http_request:
       name: QQ音乐广告模板捕获
       match: '^https://tmead\.y\.qq\.com/maproxy/getInfo'
-      script_url: https://raw.githubusercontent.com/LaoTouWanYouXi/FW/refs/heads/main/widgets/qqmusic.egern.js
+      script_url: https://raw.githubusercontent.com/LaoTouWanYouXi/jiaoben/refs/heads/main/qqmusic.egern.js
       body_required: true
       timeout: 30
       update_interval: 3600
@@ -27,7 +27,7 @@ scriptings:
   - schedule:
       name: QQ音乐全部任务
       cron: "*/5 * * * *"
-      script_url: https://raw.githubusercontent.com/LaoTouWanYouXi/FW/refs/heads/main/widgets/qqmusic.egern.js
+      script_url: https://raw.githubusercontent.com/LaoTouWanYouXi/jiaoben/refs/heads/main/qqmusic.egern.js
       timeout: 300
       update_interval: 3600
 
