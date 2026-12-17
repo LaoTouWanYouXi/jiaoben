@@ -156,7 +156,8 @@ async function capture() {
             $notify("QQ音乐", "未获取到凭证", "捕获规则已触发，但请求里没有登录信息，请确认已登录并打开金币签到页");
         }
     }
-    if ($request.url.indexOf("tmead.y.qq.com/maproxy/getInfo") !== -1) {
+    const isScriptRequest = Object.keys($request.headers || {}).some(k => k.toLowerCase() === "x-qqmusic-script");
+    if (!isScriptRequest && $request.url.indexOf("tmead.y.qq.com/maproxy/getInfo") !== -1) {
         // 广告模板获取通知：核对定时任务取广告令牌时必需的参数是否齐全
         const adNotify = (state, title, body) => {
             const last = read("qqmusic_ad_notify", {});
@@ -183,7 +184,8 @@ async function capture() {
                     const oldChannel = String(store.body.msg_ad_req_info && store.body.msg_ad_req_info.ad_channel_id || "unknown");
                     byChannel[oldChannel] = store;
                 }
-                byChannel[channel] = { body: template, headers, saved_at: Date.now() };
+                const cookieKey = Object.keys($request.headers || {}).find(k => k.toLowerCase() === "cookie");
+                byChannel[channel] = { body: template, headers, cookie: cookieKey ? $request.headers[cookieKey] : "", saved_at: Date.now() };
                 write(QA, { byChannel, latest: channel, saved_at: Date.now() });
                 qlog("广告", "请求模板已保存，广告位 " + channel + "，已存 " + Object.keys(byChannel).length + " 个广告位");
                 const checks = [
@@ -227,6 +229,7 @@ async function capture() {
 // 捕获 App 原生 getInfo 响应里的广告令牌，定时任务优先用真令牌上报，
 // 不再依赖重放模板请求（重放一直被广告服务器空填充）。
 async function captureAdResponse() {
+    if ($request && Object.keys($request.headers || {}).some(k => k.toLowerCase() === "x-qqmusic-script")) return;
     let response;
     try {
         response = JSON.parse(await ctx.response.text());
@@ -294,6 +297,7 @@ function fetchJSON(url, body, cookie, extraHeaders) {
         }
     }
     if (cookie) headers.Cookie = cookie;
+    if (url === AD) headers["x-qqmusic-script"] = "1";
     return $task.fetch({
         url,
         method: "POST",
@@ -555,15 +559,7 @@ function adConfig(task) {
 }
 
 async function getAdToken(data, config) {
-    // 优先用捕获到的原生令牌（同广告位、2 小时内），用掉即删
-    const tokenQueue = read(QT, []).filter(x => x && Date.now() - x.captured_at < 2 * 3600000);
-    const tokenIndex = tokenQueue.findIndex(x => String(x.channel) === String(config.channel));
-    if (tokenIndex !== -1) {
-        const [item] = tokenQueue.splice(tokenIndex, 1);
-        write(QT, tokenQueue);
-        qlog("广告", "使用原生令牌，广告位 " + config.channel + "，库存剩 " + tokenQueue.length + " 个");
-        return { token: item.token, gold: item.gold || 0, source: "原生令牌" };
-    }
+    // 原生令牌实测上报不发奖（与 App 观看绑定），只走原版模板重放
     const store = read(QA, null);
     // 优先用与任务广告位相同的模板，没有再用最近抓到的
     const saved = store && store.byChannel
@@ -595,7 +591,7 @@ async function getAdToken(data, config) {
     }
 
     async function attempt(variant) {
-        const response = await fetchJSON(AD, buildBody(variant), data.cookie || "", saved.headers);
+        const response = await fetchJSON(AD, buildBody(variant), saved.cookie || data.cookie || "", saved.headers);
         if (response.cookie) {
             saved.body.cookie = response.cookie;
             write(QA, store && store.byChannel ? store : saved);
@@ -633,7 +629,7 @@ async function getAdToken(data, config) {
         qlog("广告", "空填充（" + variant + "），广告位 " + config.channel);
     }
     const response = last.response;
-    const detail = "ret=" + response.ret + ",msg=" + (response.msg || "无广告位") + "（任务广告位 " + config.channel + "，source " + source + "，模板广告位 " + templateChannel + "，已试 original+preserve）";
+    const detail = "ret=" + response.ret + ",msg=" + (response.msg || "无广告位") + "（任务广告位 " + config.channel + "，source " + source + "，模板广告位 " + templateChannel + "，原生头 " + Object.keys(saved.headers || {}).length + " 个，cookie " + String(saved.cookie || data.cookie || "").length + " 字符，已试 original+preserve）";
     throw new Error("广告位未返回有效令牌：" + detail);
 }
 
@@ -772,9 +768,9 @@ async function runOrdinary(data, task) {
 }
 
 async function completeAllTasks(data) {
-    if (data.ad_retry_version !== "native-headers-v4") {
+    if (data.ad_retry_version !== "native-headers-v5") {
         data.ad_attempted = {};
-        data.ad_retry_version = "native-headers-v4";
+        data.ad_retry_version = "native-headers-v5";
     }
     const queue = await queryTasks(data);
     const stats = { reports: 0, awards: 0, videos: 0, coins: 0, failed: [], waiting: 0, skipped: 0, adCooldown: 0, adNextRetry: 0, videoDetails: [] };
