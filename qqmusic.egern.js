@@ -194,9 +194,10 @@ async function capture() {
                     "用户信息 " + (template.user_info ? "✓" : "缺（将用凭证补）"),
                     "Cookie " + (typeof template.cookie === "string" && template.cookie ? "✓" : "缺（将用凭证补）"),
                     "原生请求头 " + Object.keys(headers).length + " 个（" + Object.keys(headers).join("/") + "）",
-                    "已存模板 " + Object.keys(byChannel).length + " 个广告位"
+                    "已存模板 " + Object.keys(byChannel).length + " 个广告位",
+                    "请求体原文 " + ($request.body ? $request.body.length + " 字符 ✓" : "未抓到")
                 ];
-                adNotify("ok:" + channel, "广告模板已获取", "参数齐全，视频广告任务可自动运行（" + checks.join("；") + "）");
+                adNotify("ok:" + channel + ":raw" + ($request.body ? "1" : "0"), "广告模板已获取", "参数齐全，视频广告任务可自动运行（" + checks.join("；") + "）");
             } else {
                 qlog("广告", "模板不完整，缺少 " + missing.join("、"));
                 adNotify("bad:" + missing.join(","), "广告模板不完整", "已捕获广告请求，但缺少 " + missing.join("、") + "，请重新打开视频任务页或完整看一次广告");
@@ -645,7 +646,7 @@ async function getAdToken(data, config) {
         if (!last.empty) {
             if (preferred !== variant) $prefs.setValueForKey(variant, "qqmusic_ad_variant");
             qlog("广告", "取牌成功（" + variant + "），广告位 " + config.channel + (last.gold ? "，奖励 " + last.gold : ""));
-            return { token: last.token, gold: last.gold, source: "重放" + last.variant };
+            return { token: last.token, gold: last.gold, source: last.source };
         }
         qlog("广告", "空填充（" + variant + "），广告位 " + config.channel);
     }
@@ -789,9 +790,9 @@ async function runOrdinary(data, task) {
 }
 
 async function completeAllTasks(data) {
-    if (data.ad_retry_version !== "native-headers-v7") {
+    if (data.ad_retry_version !== "raw-body-v8") {
         data.ad_attempted = {};
-        data.ad_retry_version = "native-headers-v7";
+        data.ad_retry_version = "raw-body-v8";
     }
     const queue = await queryTasks(data);
     const stats = { reports: 0, awards: 0, videos: 0, coins: 0, failed: [], waiting: 0, skipped: 0, adCooldown: 0, adNextRetry: 0, videoDetails: [] };
