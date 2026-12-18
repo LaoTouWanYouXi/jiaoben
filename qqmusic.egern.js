@@ -790,10 +790,10 @@ async function runOrdinary(data, task) {
 }
 
 async function completeAllTasks(data) {
-    if (data.ad_retry_version !== "no-lock-test-v10") {
+    if (data.ad_retry_version !== "five-a-day-v11") {
         data.ad_attempted = {};
         delete data.ad_blocked_date;
-        data.ad_retry_version = "no-lock-test-v10";
+        data.ad_retry_version = "five-a-day-v11";
     }
     const queue = await queryTasks(data);
     const stats = { reports: 0, awards: 0, videos: 0, coins: 0, failed: [], waiting: 0, skipped: 0, adCooldown: 0, adNextRetry: 0, videoDetails: [] };
@@ -965,7 +965,13 @@ async function run() {
     const lock = Number($prefs.valueForKey("qqmusic_qx_lock") || 0);
     if (Date.now() - lock < 25 * 60000) return;
     $prefs.setValueForKey(String(Date.now()), "qqmusic_qx_lock");
-    qlog("运行", "任务启动");
+    // 作者建议一天 5 次即可：内部计数兜底，超了静默跳过
+    const runDay = new Date().toDateString();
+    const runState = read("qqmusic_run_count", {});
+    const runCount = runState.date === runDay ? Number(runState.count || 0) : 0;
+    if (runCount >= 5) { $prefs.removeValueForKey("qqmusic_qx_lock"); return; }
+    write("qqmusic_run_count", { date: runDay, count: runCount + 1 });
+    qlog("运行", "任务启动（今日第 " + (runCount + 1) + "/5 次）");
     const messages = [];
     const today = new Date().toDateString();
     const first = data.last_daily !== today;

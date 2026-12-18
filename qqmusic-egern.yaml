@@ -33,10 +33,10 @@ scriptings:
       timeout: 30
       update_interval: 3600
 
-  # 定时任务（对应 QX 的 task_local，每 5 分钟；脚本内有 25 分钟锁防重入）
+  # 定时任务（作者建议一天 5 次：9/13/17/21/23 点各一轮，脚本内计数兜底）
   - schedule:
       name: QQ音乐全部任务
-      cron: "*/5 * * * *"
+      cron: "0 9,13,17,21,23 * * *"
       script_url: https://raw.githubusercontent.com/LaoTouWanYouXi/jiaoben/refs/heads/main/qqmusic.egern.js
       timeout: 300
       update_interval: 3600
