@@ -790,9 +790,10 @@ async function runOrdinary(data, task) {
 }
 
 async function completeAllTasks(data) {
-    if (data.ad_retry_version !== "raw-body-v8") {
+    if (data.ad_retry_version !== "no-lock-test-v10") {
         data.ad_attempted = {};
-        data.ad_retry_version = "raw-body-v8";
+        delete data.ad_blocked_date;
+        data.ad_retry_version = "no-lock-test-v10";
     }
     const queue = await queryTasks(data);
     const stats = { reports: 0, awards: 0, videos: 0, coins: 0, failed: [], waiting: 0, skipped: 0, adCooldown: 0, adNextRetry: 0, videoDetails: [] };
@@ -831,12 +832,6 @@ async function completeAllTasks(data) {
         data.attempted = data.attempted || {};
         data.ad_attempted = data.ad_attempted || {};
         if (!config && data.attempted[attemptKey]) continue;
-        if (config && Date.now() - Number(data.ad_attempted[attemptKey] || 0) < 30 * 60000) {
-            stats.adCooldown++;
-            const retryAt = Number(data.ad_attempted[attemptKey]) + 30 * 60000;
-            if (!stats.adNextRetry || retryAt < stats.adNextRetry) stats.adNextRetry = retryAt;
-            continue;
-        }
         const before = [task.State, task.Progress, task.TaskFinishTime].join(":");
         try {
             const outcome = config ? await runVideo(data, task) : await runOrdinary(data, task);
@@ -996,7 +991,7 @@ async function run() {
         messages.push("任务：视频 " + stats.videos + " 条，领奖 " + stats.awards + " 次，+" + stats.coins + " 金币");
         if (stats.videoDetails && stats.videoDetails.length) messages.push("视频明细：" + stats.videoDetails.slice(0, 6).join("；"));
         if (stats.waiting) messages.push("定时等待 " + stats.waiting + " 项");
-        if (stats.adCooldown) messages.push("广告任务冷却中 " + stats.adCooldown + " 项（上轮失败后 30 分钟内不重试，约 " + new Date(stats.adNextRetry).toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit" }) + " 后再试）");
+        if (stats.adCooldown) messages.push("广告任务今日已试过无填充，跳过 " + stats.adCooldown + " 项，明天自动再试");
         if (stats.failed.length) {
             const grouped = {};
             for (const f of stats.failed) { const i = f.indexOf("："); const k = i > 0 ? f.slice(i + 1) : f; grouped[k] = (grouped[k] || 0) + 1; }
@@ -1005,7 +1000,7 @@ async function run() {
         }
         if (!stats.failed.length) messages.push("本轮任务已处理");
         qlog("汇总", "视频 " + stats.videos + " 条，领奖 " + stats.awards + " 次，金币 +" + stats.coins + "，余额 " + (balance === null ? "未知" : balance) + "，失败 " + stats.failed.length + " 项");
-        if (first || lottery || stats.reports || stats.awards || stats.failed.length) $notify("QQ音乐", "本轮 +" + stats.coins + " 金币｜视频 " + stats.videos + " 条", "当前余额：" + (balance === null ? "查询失败" : balance + " 金币") + "\n" + messages.join("\n"));
+        if (true) $notify("QQ音乐", "本轮 +" + stats.coins + " 金币｜视频 " + stats.videos + " 条", "当前余额：" + (balance === null ? "查询失败" : balance + " 金币") + "\n" + messages.join("\n"));
     } catch (e) {
         qlog("失败", errText(e));
         throw new Error(messages.join("；") + "；" + errText(e));
