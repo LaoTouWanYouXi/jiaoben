@@ -22,19 +22,10 @@ export default async function (ctx) {
       const base = {
         headers: options.headers || {},
         body: options.body,
-        credentials: "include",
+        credentials: "omit",
         redirect: options.opts && options.opts.redirection === false ? "manual" : "follow",
       };
-      let resp;
-      if (/\.y\.qq\.com\//.test(options.url)) {
-        try {
-          resp = await fn.call(ctx.http, options.url, { ...base, policy: "DIRECT" });
-        } catch (e) {
-          resp = await fn.call(ctx.http, options.url, base);
-        }
-      } else {
-        resp = await fn.call(ctx.http, options.url, base);
-      }
+      const resp = await fn.call(ctx.http, options.url, base);
       return { statusCode: resp.status, headers: resp.headers, body: await resp.text() };
     },
   };
@@ -635,7 +626,7 @@ async function getAdToken(data, config) {
     }
 
     const preferred = $prefs.valueForKey("qqmusic_ad_variant");
-    const order = saved.raw ? ["raw", "original", "preserve"] : (preferred === "preserve" ? ["preserve", "original"] : ["original", "preserve"]);
+    const order = ["original"];
     let last = null;
     for (const variant of order) {
         if (variant === "preserve" && preferred !== "preserve" && !saved.raw) {
@@ -651,7 +642,7 @@ async function getAdToken(data, config) {
         qlog("广告", "空填充（" + variant + "），广告位 " + config.channel);
     }
     const response = last.response;
-    const detail = "ret=" + response.ret + ",msg=" + (response.msg || "无广告位") + "（任务广告位 " + config.channel + "，source " + source + "，模板广告位 " + templateChannel + "，原生头 " + Object.keys(saved.headers || {}).length + " 个，cookie " + String(saved.cookie || data.cookie || "").length + " 字符，已试 raw+original+preserve）";
+    const detail = "ret=" + response.ret + ",msg=" + (response.msg || "无广告位") + "（任务广告位 " + config.channel + "，source " + source + "，模板广告位 " + templateChannel + "，原生头 " + Object.keys(saved.headers || {}).length + " 个，cookie " + String(saved.cookie || data.cookie || "").length + " 字符，原版构造单次请求）";
     throw new Error("广告位未返回有效令牌：" + detail);
 }
 
@@ -790,10 +781,10 @@ async function runOrdinary(data, task) {
 }
 
 async function completeAllTasks(data) {
-    if (data.ad_retry_version !== "five-a-day-v11") {
+    if (data.ad_retry_version !== "loon-aligned-v12") {
         data.ad_attempted = {};
         delete data.ad_blocked_date;
-        data.ad_retry_version = "five-a-day-v11";
+        data.ad_retry_version = "loon-aligned-v12";
     }
     const queue = await queryTasks(data);
     const stats = { reports: 0, awards: 0, videos: 0, coins: 0, failed: [], waiting: 0, skipped: 0, adCooldown: 0, adNextRetry: 0, videoDetails: [] };
